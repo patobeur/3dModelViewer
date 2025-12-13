@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<title>Inspecteur d’animations GLB</title>
+		<title>Inspecteur d’animations GLB, glTF & FBX</title>
 		<style>
 			:root {
 				--bg: #0f172a;
@@ -151,6 +151,14 @@
 				width: 100%;
 				height: 100%;
 			}
+			#animLabels .btn {
+				background: #1f2937;
+			}
+			#animLabels .btn.active {
+				border-color: var(--accent);
+				color: var(--accent);
+				box-shadow: 0 0 0 4px var(--ring);
+			}
 			.hint {
 				font-size: 12px;
 				color: #94a3b8;
@@ -210,13 +218,16 @@
 	<body>
 		<header>
 			<h1
-				>Inspecteur d’animations GLB · glissez votre fichier pour lister les
-				clips</h1
+				>Inspecteur d’animations GLB, glTF & FBX · glissez votre fichier
+				pour lister les clips</h1
 			>
 		</header>
 		<main>
 			<section class="drop card" id="drop">
-				<b>Glissez un fichier <code>.glb</code> ici</b>
+				<b
+					>Glissez un fichier <code>.glb</code>, <code>.gltf</code> ou
+					<code>.fbx</code> ici</b
+				>
 				<p>ou <button class="btn" id="pick">choisir un fichier</button></p>
 				<p class="muted"
 					>astuce : les <code>.gltf</code> avec ressources externes ne sont
@@ -227,7 +238,7 @@
 				<input
 					id="file"
 					type="file"
-					accept=".glb,.gltf,model/gltf-binary,model/gltf+json"
+					accept=".glb,.gltf,model/gltf-binary,model/gltf+json,.fbx"
 					hidden />
 			</section>
 
@@ -235,6 +246,7 @@
 				<div class="span-12 card">
 					<h3 style="margin-top: 0">Aperçu 3D</h3>
 					<div id="viewer"></div>
+					<div id="animLabels" class="row" style="margin-top: 12px"></div>
 				</div>
 				<div class="span-4 card">
 					<h3 style="margin-top: 0">Fichier</h3>
@@ -273,10 +285,11 @@
 				<summary><strong>Comment ça marche ?</strong></summary>
 				<p
 					>Cette page charge votre fichier localement dans le navigateur,
-					puis utilise <code>GLTFLoader</code> (Three.js) pour lire la
-					liste des <em>AnimationClips</em>. L’aperçu 3D affiche le modèle
-					et joue automatiquement l’animation <code>Idle</code> si elle
-					existe (recherche insensible à la casse).</p
+					puis utilise <code>GLTFLoader</code> ou
+					<code>FBXLoader</code> (Three.js) pour lire la liste des
+					<em>AnimationClips</em>. L’aperçu 3D affiche le modèle et joue
+					automatiquement l’animation <code>Idle</code> si elle existe
+					(recherche insensible à la casse).</p
 				>
 				<ul>
 					<li
@@ -301,6 +314,7 @@
 			import * as THREE from "three";
 			import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 			import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+			import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 			import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 			const drop = document.getElementById("drop");
@@ -310,12 +324,15 @@
 			const prefixMeta = document.getElementById("prefixMeta");
 			const animList = document.getElementById("animList");
 			const animSummary = document.getElementById("animSummary");
+			const animLabels = document.getElementById("animLabels");
 			const status = document.getElementById("status");
 			const copyBtn = document.getElementById("copyJson");
 			const dlBtn = document.getElementById("downloadJson");
 			const viewer = document.getElementById("viewer");
 
 			let lastReport = null;
+			let animationClips = [];
+			let activeAction = null;
 			if (prefixMeta) prefixMeta.textContent = "Préfixe : —";
 			let renderer,
 				scene,
@@ -326,11 +343,6 @@
 			let currentRoot = null;
 			let rafId = 0;
 			let currentFileName = "";
-
-			const loader = new GLTFLoader();
-			const draco = new DRACOLoader();
-			draco.setDecoderPath("https://www.gstatic.com/draco/v1/decoders/");
-			loader.setDRACOLoader(draco);
 
 			pick.addEventListener("click", () => fileInput.click());
 			fileInput.addEventListener("change", (e) => {
@@ -384,22 +396,34 @@
 				status.textContent = "chargement…";
 				try {
 					const buf = await file.arrayBuffer();
-					await parseGLTF(buf, file.name);
+					const ext = file.name.split(".").pop().toLowerCase();
+					if (ext === "fbx") {
+						await parseFBX(buf, file.name);
+					} else {
+						await parseGLTF(buf, file.name);
+					}
 				} catch (err) {
 					console.error(err);
 					status.textContent = "erreur";
 					status.classList.add("err");
 					animSummary.textContent =
-						"Impossible de lire ce fichier. Assurez-vous qu'il s'agit d'un .glb valide.";
+						"Impossible de lire ce fichier. Assurez-vous qu'il s'agit d'un fichier valide.";
 				}
 			}
 
 			function parseGLTF(arrayBuffer, name) {
+				const gltfLoader = new GLTFLoader();
+				const dracoLoader = new DRACOLoader();
+				dracoLoader.setDecoderPath(
+					"https://www.gstatic.com/draco/v1/decoders/"
+				);
+				gltfLoader.setDRACOLoader(dracoLoader);
 				return new Promise((resolve, reject) => {
-					loader.parse(
+					gltfLoader.parse(
 						arrayBuffer,
 						"",
 						(gltf) => {
+							animationClips = gltf.animations || [];
 							const clips = gltf.animations || [];
 							status.textContent = "analysé";
 							status.classList.add("ok");
@@ -416,6 +440,31 @@
 						},
 						(err) => reject(err)
 					);
+				});
+			}
+
+			function parseFBX(arrayBuffer, name) {
+				const fbxLoader = new FBXLoader();
+				return new Promise((resolve, reject) => {
+					try {
+						const fbx = fbxLoader.parse(arrayBuffer, "");
+						animationClips = fbx.animations || [];
+						const clips = fbx.animations || [];
+						status.textContent = "analysé";
+						status.classList.add("ok");
+
+						// UI de liste
+						const sorted = sortClips(clips);
+						renderClips(sorted, name);
+
+						// Scène 3D
+						setupViewer();
+						showModel(fbx, clips);
+
+						resolve();
+					} catch (err) {
+						reject(err);
+					}
 				});
 			}
 
@@ -494,6 +543,20 @@
 
 				animList.innerHTML = "";
 				animList.appendChild(container);
+
+				// Étiquettes 3D
+				animLabels.innerHTML = "";
+				clips.forEach((clip) => {
+					const btn = document.createElement("button");
+					btn.className = "btn";
+					btn.textContent = clip.name || "Unnamed";
+					btn.dataset.name = clip.name;
+					btn.addEventListener("click", () =>
+						playAnimationByName(clip.name)
+					);
+					animLabels.appendChild(btn);
+				});
+
 				lastReport = report;
 				copyBtn.disabled = false;
 				dlBtn.disabled = false;
@@ -553,9 +616,9 @@
 				animate();
 			}
 
-			function showModel(gltf, clips) {
+			function showModel(model, clips) {
 				// ajouter le modèle
-				currentRoot = gltf.scene || gltf.scenes?.[0];
+				currentRoot = model.scene || model;
 				if (currentRoot) {
 					scene.add(currentRoot);
 					frameToFit(currentRoot, camera, controls);
@@ -566,12 +629,7 @@
 					mixer = new THREE.AnimationMixer(currentRoot || scene);
 					const clipToPlay = findIdle(clips) || clips[0];
 					if (clipToPlay) {
-						const action = mixer.clipAction(clipToPlay);
-						action.reset();
-						action.play();
-						status.textContent = `lecture : ${
-							clipToPlay.name || "Clip #1"
-						}`;
+						playAnimationByName(clipToPlay.name);
 					}
 					status.classList.add("ok");
 				} else {
@@ -643,6 +701,7 @@
 
 			function resetUI() {
 				animList.innerHTML = "";
+				animLabels.innerHTML = "";
 				animSummary.textContent = "—";
 				status.textContent = "lecture…";
 				status.classList.remove("ok", "warn", "err");
@@ -709,6 +768,26 @@
 					btn.textContent = prev;
 					btn.disabled = false;
 				}, 900);
+			}
+
+			function playAnimationByName(name) {
+				if (activeAction) {
+					activeAction.stop();
+					activeAction = null;
+				}
+				const clip = animationClips.find((c) => c.name === name);
+				if (clip && mixer) {
+					const action = mixer.clipAction(clip);
+					action.reset().play();
+					activeAction = action;
+					status.textContent = `lecture : ${clip.name || "Unnamed"}`;
+				}
+
+				// Update UI
+				const buttons = animLabels.querySelectorAll(".btn");
+				buttons.forEach((b) => {
+					b.classList.toggle("active", b.dataset.name === name);
+				});
 			}
 		</script>
 	</body>
